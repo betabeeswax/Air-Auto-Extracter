@@ -117,7 +117,7 @@ internal sealed class AirAeContext : ApplicationContext
         if (settings.NotificationsEnabled)
             tray.ShowBalloonTip(2500, "Air AE is running", "New supported archives will be handled automatically.", ToolTipIcon.Info);
 
-        // Existing ZIPs are never scanned at startup. Only new ZIPs are extracted automatically.
+        // Existing archives are never scanned at startup. Only new supported archives are processed automatically.
         ShowMainWindow();
     }
 
@@ -260,7 +260,7 @@ internal sealed class AirAeContext : ApplicationContext
         catch (Exception ex)
         {
             Log($"ERROR for {Path.GetFileName(path)}: {ex.Message}");
-            Notify("ZIP extraction failed", $"{Path.GetFileName(path)}: {ex.Message}", ToolTipIcon.Warning);
+            Notify("Archive extraction failed", $"{Path.GetFileName(path)}: {ex.Message}", ToolTipIcon.Warning);
             return false;
         }
         finally
@@ -311,6 +311,7 @@ internal sealed class AirAeContext : ApplicationContext
                 settings = JsonSerializer.Deserialize<AirAeSettings>(File.ReadAllText(settingsFile)) ?? new AirAeSettings();
         }
         catch { settings = new AirAeSettings(); }
+        settings.EnabledFormats ??= new AirAeSettings().EnabledFormats;
         if (string.IsNullOrWhiteSpace(settings.OutputFolder)) settings.OutputFolder = downloads;
     }
 
@@ -387,7 +388,10 @@ internal sealed class AirAeContext : ApplicationContext
     private async Task ExtractAllAsync()
     {
         string[] files;
-        try { files = Directory.GetFiles(downloads, "*.*", SearchOption.TopDirectoryOnly).Where(IsSupportedArchive).ToArray(); }
+        try { files = Directory.GetFiles(downloads, "*.*", SearchOption.TopDirectoryOnly)
+            .Where(IsSupportedArchive)
+            .Where(path => settings.EnabledFormats.Contains(GetArchiveFormat(path), StringComparer.OrdinalIgnoreCase))
+            .ToArray(); }
         catch (Exception ex) { Notify("Could not scan Downloads", ex.Message, ToolTipIcon.Warning); return; }
         int extracted = 0;
         foreach (string file in files)
@@ -522,7 +526,7 @@ internal sealed class SettingsForm : Form
         askBefore.Location = new Point(25, 207);
 
         var formatsLabel = new Label { Text = "Archive formats to watch and extract", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Location = new Point(25, 237) };
-        string[] allFormats = { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST" };
+        string[] allFormats = { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST", "LZ", "ARC", "ARJ", "ACE", "LZW" };
         foreach (string format in allFormats)
             formats.Items.Add(format, current.EnabledFormats.Contains(format, StringComparer.OrdinalIgnoreCase));
         formats.Location = new Point(25, 261);
