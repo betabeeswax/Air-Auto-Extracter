@@ -28,18 +28,23 @@ jobs:
       - name: Generate Windows application icon
         shell: pwsh
         run: |
-          npm install sharp png-to-ico
+          npm install sharp
           @'
           const sharp = require("sharp");
-          const pngToIcoModule = require("png-to-ico");
-          const pngToIco = pngToIcoModule.default || pngToIcoModule;
-          (async () => {
-            await sharp("assets/airae-logo.svg").resize(256, 256).png().toFile("airae.png");
-            const ico = await pngToIco("airae.png");
-            require("fs").writeFileSync("airae.ico", ico);
-          })().catch(err => { console.error(err); process.exit(1); });
+          sharp("assets/airae-logo.svg").resize(256, 256).png().toFile("airae.png")
+            .catch(err => { console.error(err); process.exit(1); });
           '@ | Set-Content -Encoding utf8 make-icon.cjs
           node make-icon.cjs
+          Add-Type -AssemblyName System.Drawing
+          $bitmap = [System.Drawing.Bitmap]::FromFile("airae.png")
+          $iconHandle = $bitmap.GetHicon()
+          $icon = [System.Drawing.Icon]::FromHandle($iconHandle)
+          $stream = [System.IO.File]::Create("airae.ico")
+          $icon.Save($stream)
+          $stream.Dispose()
+          $icon.Dispose()
+          $bitmap.Dispose()
+          [System.Runtime.InteropServices.Marshal]::DestroyIcon($iconHandle)
 
       - name: Set up Inno Setup
         run: choco install innosetup --no-progress -y
