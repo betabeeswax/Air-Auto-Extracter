@@ -10,30 +10,40 @@ internal static class ArchiveExtractor
         string root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var createdFiles = new List<string>();
 
-        while (reader.MoveToNextEntry())
+        try
         {
-            var entry = reader.Entry;
-            if (string.IsNullOrWhiteSpace(entry.Key)) continue;
-
-            string relative = entry.Key.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-            if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(p => p == ".."))
-                throw new InvalidDataException("The archive contains an unsafe file path.");
-
-            string outputPath = Path.GetFullPath(Path.Combine(destination, relative));
-            if (!outputPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The archive contains a file path outside its destination.");
-
-            if (entry.IsDirectory)
+            while (reader.MoveToNextEntry())
             {
-                Directory.CreateDirectory(outputPath);
-                continue;
-            }
+                var entry = reader.Entry;
+                if (string.IsNullOrWhiteSpace(entry.Key)) continue;
 
-            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-            if (!separateFolder) outputPath = MakeUniqueFilePath(outputPath);
-            using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            reader.WriteEntryTo(output);
-            createdFiles.Add(outputPath);
+                string relative = entry.Key.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(p => p == ".."))
+                    throw new InvalidDataException("The archive contains an unsafe file path.");
+
+                string outputPath = Path.GetFullPath(Path.Combine(destination, relative));
+                if (!outputPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("The archive contains a file path outside its destination.");
+
+                if (entry.IsDirectory)
+                {
+                    Directory.CreateDirectory(outputPath);
+                    continue;
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+                if (!separateFolder) outputPath = MakeUniqueFilePath(outputPath);
+                using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                reader.WriteEntryTo(output);
+                createdFiles.Add(outputPath);
+            }
+        }
+        catch
+        {
+            if (!separateFolder)
+                foreach (string created in createdFiles)
+                    try { File.Delete(created); } catch { }
+            throw;
         }
     }
 
