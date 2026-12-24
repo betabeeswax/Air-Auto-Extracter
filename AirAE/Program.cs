@@ -197,64 +197,42 @@ internal sealed class AirAeContext : ApplicationContext
             }
             if (stableChecks < 4 || !File.Exists(path)) return false;
 
+            if (settings.AskBeforeExtracting && !ConfirmExtraction(path))
+            {
+                Log($"User skipped extraction: {Path.GetFileName(path)}");
+                return false;
+            }
+
             string fingerprint = GetFingerprint(path);
             lock (completed)
             {
                 if (completed.Contains(fingerprint))
                 {
-                    Log($"Skipped already-extracted ZIP: {Path.GetFileName(path)}");
+                    Log($"Skipped already-extracted archive: {Path.GetFileName(path)}");
                     return false;
                 }
             }
 
-            using (ZipFile.OpenRead(path)) { }
             string outputRoot = GetOutputFolder();
             Directory.CreateDirectory(outputRoot);
             bool separateFolder = settings.ExtractionMode != "DirectToFolder";
+            string folderName = Path.GetFileName(path);
+            foreach (string ext in ArchiveExtensions.OrderByDescending(x => x.Length))
+                if (folderName.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                { folderName = folderName[..^ext.Length]; break; }
             string destination = separateFolder
-                ? MakeUniqueFolder(Path.Combine(outputRoot, Path.GetFileNameWithoutExtension(path)))
+                ? MakeUniqueFolder(Path.Combine(outputRoot, folderName))
                 : outputRoot;
             if (separateFolder) Directory.CreateDirectory(destination);
 
-            var createdFiles = new List<string>();
             try
             {
-                using var archive = ZipFile.OpenRead(path);
-                string root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                foreach (var entry in archive.Entries)
-                {
-                    if (string.IsNullOrEmpty(entry.FullName)) continue;
-                    string relative = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-                    if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(p => p == ".."))
-                        throw new InvalidDataException("The ZIP contains an unsafe file path.");
-
-                    string outputPath = Path.GetFullPath(Path.Combine(destination, relative));
-                    if (!outputPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("The ZIP contains a file path outside its destination.");
-
-                    if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-                    {
-                        Directory.CreateDirectory(outputPath);
-                        continue;
-                    }
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-                    if (!separateFolder) outputPath = MakeUniqueFilePath(outputPath);
-                    entry.ExtractToFile(outputPath, overwrite: false);
-                    createdFiles.Add(outputPath);
-                }
+                ArchiveExtractor.Extract(path, destination, separateFolder);
             }
             catch
             {
                 if (separateFolder)
-                {
                     try { Directory.Delete(destination, recursive: true); } catch { }
-                }
-                else
-                {
-                    foreach (string created in createdFiles)
-                        try { File.Delete(created); } catch { }
-                }
                 throw;
             }
 
@@ -272,7 +250,7 @@ internal sealed class AirAeContext : ApplicationContext
 
             string resultLocation = separateFolder ? Path.GetFileName(destination) : outputRoot;
             Log($"Extracted {Path.GetFileName(path)} → {resultLocation}");
-            Notify("ZIP extracted", $"{Path.GetFileName(path)} was extracted successfully.");
+            Notify("Archive extracted", $"{Path.GetFileName(path)} was extracted successfully.");
             return true;
         }
         catch (Exception ex)
@@ -390,8 +368,8 @@ internal sealed class AirAeContext : ApplicationContext
     {
         using var dialog = new OpenFileDialog
         {
-            Title = "Choose a ZIP file to extract",
-            Filter = "ZIP archives (*.zip)|*.zip",
+            Title = "Choose an archive to extract",
+            Filter = "Supported archives|*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz;*.bz2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.lz;*.lzma;*.lzip;*.cab;*.arj;*.ace|All files (*.*)|*.*",
             InitialDirectory = downloads,
             CheckFileExists = true,
             Multiselect = false
@@ -403,7 +381,7 @@ internal sealed class AirAeContext : ApplicationContext
     private async Task ExtractAllAsync()
     {
         string[] files;
-        try { files = Directory.GetFiles(downloads, "*.zip", SearchOption.TopDirectoryOnly); }
+        try { files = Directory.GetFiles(downloads, "*.*", SearchOption.TopDirectoryOnly).Where(IsSupportedArchive).ToArray(); }
         catch (Exception ex) { Notify("Could not scan Downloads", ex.Message, ToolTipIcon.Warning); return; }
         int extracted = 0;
         foreach (string file in files)
@@ -418,7 +396,7 @@ internal sealed class AirAeContext : ApplicationContext
                 OpenSettings, ExtractNow, () => _ = ExtractAllAsync(),
                 () => OpenFolder(downloads), OpenLog, TogglePause,
                 () => settings.Paused,
-                () => settings.ExtractionMode == "DirectToFolder" ? "Direct to destination" : "Separate folder per ZIP",
+                () => settings.ExtractionMode == "DirectToFolder" ? "Direct to destination" : "Separate folder per archive",
                 GetOutputFolder);
         mainWindow.RefreshStatus();
         if (!mainWindow.Visible) mainWindow.Show();
