@@ -93,7 +93,7 @@ internal sealed class AirAeContext : ApplicationContext
 
         tray = new NotifyIcon
         {
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
+            Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
             Text = "Air AE — Watching Downloads",
             ContextMenuStrip = menu,
             Visible = true
