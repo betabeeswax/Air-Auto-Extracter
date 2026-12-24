@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.IO.Compression;
+using SharpCompress.Readers;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -24,6 +24,8 @@ internal sealed class AirAeSettings
     public bool Paused { get; set; }
     public string OutputFolder { get; set; } = "";
     public string ExtractionMode { get; set; } = "SeparateFolder";
+    public bool AskBeforeExtracting { get; set; }
+    public List<string> EnabledFormats { get; set; } = new() { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST" };
 }
 
 internal sealed class AirAeContext : ApplicationContext
@@ -98,14 +100,14 @@ internal sealed class AirAeContext : ApplicationContext
         };
         tray.DoubleClick += (_, _) => ShowMainWindow();
 
-        watcher = new FileSystemWatcher(downloads, "*.zip")
+        watcher = new FileSystemWatcher(downloads, "*.*")
         {
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
             IncludeSubdirectories = false,
             EnableRaisingEvents = true
         };
         watcher.Created += OnZipChanged;
-        watcher.Renamed += (_, e) => QueueZip(e.FullPath);
+        watcher.Renamed += (_, e) => QueueArchive(e.FullPath);
 
         if (settings.StartWithWindows && !IsStartupEnabled()) SetStartup(true);
         else if (!settings.StartWithWindows && IsStartupEnabled()) SetStartup(false);
@@ -119,12 +121,58 @@ internal sealed class AirAeContext : ApplicationContext
         ShowMainWindow();
     }
 
-    private void OnZipChanged(object sender, FileSystemEventArgs e) => QueueZip(e.FullPath);
+    private void OnZipChanged(object sender, FileSystemEventArgs e) => QueueArchive(e.FullPath);
 
-    private void QueueZip(string path)
+    private static readonly string[] ArchiveExtensions =
     {
-        if (settings.Paused || !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return;
+        ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
+        ".xz", ".txz", ".zst", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
+        ".lz", ".lzma", ".lzip", ".cab", ".arj", ".ace"
+    };
+
+    private static bool IsSupportedArchive(string path) =>
+        ArchiveExtensions.Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+
+    private static string GetArchiveFormat(string path)
+    {
+        string name = Path.GetFileName(path).ToLowerInvariant();
+        if (name.EndsWith(".7z")) return "7Z";
+        if (name.EndsWith(".rar")) return "RAR";
+        if (name.EndsWith(".zip")) return "ZIP";
+        if (name.EndsWith(".tar") || name.EndsWith(".tgz") || name.EndsWith(".tbz") ||
+            name.EndsWith(".tbz2") || name.EndsWith(".txz") || name.EndsWith(".tar.gz") ||
+            name.EndsWith(".tar.bz2") || name.EndsWith(".tar.xz") || name.EndsWith(".tar.zst")) return "TAR";
+        if (name.EndsWith(".gz")) return "GZ";
+        if (name.EndsWith(".bz2")) return "BZ2";
+        if (name.EndsWith(".xz")) return "XZ";
+        if (name.EndsWith(".zst")) return "ZST";
+        if (name.EndsWith(".lz") || name.EndsWith(".lzma") || name.EndsWith(".lzip")) return "XZ";
+        return "TAR";
+    }
+
+    private void QueueArchive(string path)
+    {
+        if (settings.Paused || !IsSupportedArchive(path)) return;
+        if (!settings.EnabledFormats.Contains(GetArchiveFormat(path), StringComparer.OrdinalIgnoreCase)) return;
         _ = Task.Run(async () => await ProcessZipAsync(path));
+    }
+
+    private bool ConfirmExtraction(string path)
+    {
+        bool approved = false;
+        void Ask() => approved = MessageBox.Show(
+            mainWindow,
+            $"Extract this archive now?\n\n{Path.GetFileName(path)}",
+            "Air AE — Confirm extraction",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question) == DialogResult.Yes;
+        if (mainWindow != null && !mainWindow.IsDisposed)
+        {
+            if (mainWindow.InvokeRequired) mainWindow.Invoke((Action)Ask);
+            else Ask();
+        }
+        else Ask();
+        return approved;
     }
 
     private async Task<bool> ProcessZipAsync(string path)
