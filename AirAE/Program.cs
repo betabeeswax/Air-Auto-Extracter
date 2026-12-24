@@ -25,7 +25,7 @@ internal sealed class AirAeSettings
     public string OutputFolder { get; set; } = "";
     public string ExtractionMode { get; set; } = "SeparateFolder";
     public bool AskBeforeExtracting { get; set; }
-    public List<string> EnabledFormats { get; set; } = new() { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST" };
+    public List<string> EnabledFormats { get; set; } = new() { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST", "LZ", "ARC", "ARJ", "ACE", "LZW" };
 }
 
 internal sealed class AirAeContext : ApplicationContext
@@ -93,7 +93,7 @@ internal sealed class AirAeContext : ApplicationContext
 
         tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
             Text = "Air AE — Watching Downloads",
             ContextMenuStrip = menu,
             Visible = true
@@ -127,7 +127,7 @@ internal sealed class AirAeContext : ApplicationContext
     {
         ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
         ".xz", ".txz", ".zst", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
-        ".lz", ".lzma", ".lzip", ".cab", ".arj", ".ace"
+        ".lz", ".lzma", ".lzip", ".arc", ".arj", ".ace", ".z"
     };
 
     private static bool IsSupportedArchive(string path) =>
@@ -146,8 +146,12 @@ internal sealed class AirAeContext : ApplicationContext
         if (name.EndsWith(".bz2")) return "BZ2";
         if (name.EndsWith(".xz")) return "XZ";
         if (name.EndsWith(".zst")) return "ZST";
-        if (name.EndsWith(".lz") || name.EndsWith(".lzma") || name.EndsWith(".lzip")) return "XZ";
-        return "TAR";
+        if (name.EndsWith(".lz") || name.EndsWith(".lzma") || name.EndsWith(".lzip")) return "LZ";
+        if (name.EndsWith(".arc")) return "ARC";
+        if (name.EndsWith(".arj")) return "ARJ";
+        if (name.EndsWith(".ace")) return "ACE";
+        if (name.EndsWith(".z")) return "LZW";
+        return "OTHER";
     }
 
     private void QueueArchive(string path)
@@ -371,7 +375,7 @@ internal sealed class AirAeContext : ApplicationContext
         using var dialog = new OpenFileDialog
         {
             Title = "Choose an archive to extract",
-            Filter = "Supported archives|*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz;*.bz2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.lz;*.lzma;*.lzip;*.cab;*.arj;*.ace|All files (*.*)|*.*",
+            Filter = "Supported archives|*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz;*.bz2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.lz;*.lzma;*.lzip;*.arc;*.arj;*.ace;*.z|All files (*.*)|*.*",
             InitialDirectory = downloads,
             CheckFileExists = true,
             Multiselect = false
@@ -571,6 +575,7 @@ internal sealed class MainWindow : Form
         this.isPaused = isPaused; this.modeText = modeText; this.folderText = folderText;
 
         Text = "Air AE";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(820, 590);
         MinimumSize = new Size(720, 540);
