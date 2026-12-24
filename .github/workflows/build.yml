@@ -31,7 +31,8 @@ jobs:
           npm install sharp png-to-ico
           @'
           const sharp = require("sharp");
-          const pngToIco = require("png-to-ico");
+          const pngToIcoModule = require("png-to-ico");
+          const pngToIco = pngToIcoModule.default || pngToIcoModule;
           (async () => {
             await sharp("assets/airae-logo.svg").resize(256, 256).png().toFile("airae.png");
             const ico = await pngToIco("airae.png");
