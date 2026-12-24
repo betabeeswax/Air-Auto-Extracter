@@ -7,6 +7,12 @@
     <Nullable>enable</Nullable>
     <AssemblyName>AirAE</AssemblyName>
     <RootNamespace>AirAE</RootNamespace>
-    <ApplicationIcon></ApplicationIcon>
+    <ApplicationIcon>../airae.ico</ApplicationIcon>
+    <Version>4.0.0</Version>
+    <Product>Air AE</Product>
+    <Description>Air Auto Extractor</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+  </ItemGroup>
 </Project>

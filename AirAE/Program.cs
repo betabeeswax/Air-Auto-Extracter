@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.IO.Compression;
+using SharpCompress.Readers;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -24,6 +24,8 @@ internal sealed class AirAeSettings
     public bool Paused { get; set; }
     public string OutputFolder { get; set; } = "";
     public string ExtractionMode { get; set; } = "SeparateFolder";
+    public bool AskBeforeExtracting { get; set; }
+    public List<string> EnabledFormats { get; set; } = new() { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST", "LZ", "ARC", "ARJ", "ACE", "LZW" };
 }
 
 internal sealed class AirAeContext : ApplicationContext
@@ -58,8 +60,8 @@ internal sealed class AirAeContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Air AE", null, (_, _) => ShowMainWindow());
         menu.Items.Add("Open Air AE settings", null, (_, _) => OpenSettings());
-        menu.Items.Add("Extract a ZIP now...", null, (_, _) => ExtractNow());
-        menu.Items.Add("Extract all ZIPs now", null, async (_, _) => await ExtractAllAsync());
+        menu.Items.Add("Extract an archive now...", null, (_, _) => ExtractNow());
+        menu.Items.Add("Extract all supported archives now", null, async (_, _) => await ExtractAllAsync());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Downloads", null, (_, _) => OpenFolder(downloads));
         menu.Items.Add("Open extraction history", null, (_, _) => OpenLog());
@@ -91,21 +93,21 @@ internal sealed class AirAeContext : ApplicationContext
 
         tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
             Text = "Air AE — Watching Downloads",
             ContextMenuStrip = menu,
             Visible = true
         };
         tray.DoubleClick += (_, _) => ShowMainWindow();
 
-        watcher = new FileSystemWatcher(downloads, "*.zip")
+        watcher = new FileSystemWatcher(downloads, "*.*")
         {
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
             IncludeSubdirectories = false,
             EnableRaisingEvents = true
         };
         watcher.Created += OnZipChanged;
-        watcher.Renamed += (_, e) => QueueZip(e.FullPath);
+        watcher.Renamed += (_, e) => QueueArchive(e.FullPath);
 
         if (settings.StartWithWindows && !IsStartupEnabled()) SetStartup(true);
         else if (!settings.StartWithWindows && IsStartupEnabled()) SetStartup(false);
@@ -113,18 +115,68 @@ internal sealed class AirAeContext : ApplicationContext
         Log($"Air AE started. Watching: {downloads}");
         UpdateTrayText();
         if (settings.NotificationsEnabled)
-            tray.ShowBalloonTip(2500, "Air AE is running", "New ZIP downloads will be extracted automatically.", ToolTipIcon.Info);
+            tray.ShowBalloonTip(2500, "Air AE is running", "New supported archives will be handled automatically.", ToolTipIcon.Info);
 
-        // Existing ZIPs are never scanned at startup. Only new ZIPs are extracted automatically.
+        // Existing archives are never scanned at startup. Only new supported archives are processed automatically.
         ShowMainWindow();
     }
 
-    private void OnZipChanged(object sender, FileSystemEventArgs e) => QueueZip(e.FullPath);
+    private void OnZipChanged(object sender, FileSystemEventArgs e) => QueueArchive(e.FullPath);
 
-    private void QueueZip(string path)
+    private static readonly string[] ArchiveExtensions =
     {
-        if (settings.Paused || !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return;
+        ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
+        ".xz", ".txz", ".zst", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
+        ".lz", ".lzma", ".lzip", ".arc", ".arj", ".ace", ".z"
+    };
+
+    private static bool IsSupportedArchive(string path) =>
+        ArchiveExtensions.Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+
+    private static string GetArchiveFormat(string path)
+    {
+        string name = Path.GetFileName(path).ToLowerInvariant();
+        if (name.EndsWith(".7z")) return "7Z";
+        if (name.EndsWith(".rar")) return "RAR";
+        if (name.EndsWith(".zip")) return "ZIP";
+        if (name.EndsWith(".tar") || name.EndsWith(".tgz") || name.EndsWith(".tbz") ||
+            name.EndsWith(".tbz2") || name.EndsWith(".txz") || name.EndsWith(".tar.gz") ||
+            name.EndsWith(".tar.bz2") || name.EndsWith(".tar.xz") || name.EndsWith(".tar.zst")) return "TAR";
+        if (name.EndsWith(".gz")) return "GZ";
+        if (name.EndsWith(".bz2")) return "BZ2";
+        if (name.EndsWith(".xz")) return "XZ";
+        if (name.EndsWith(".zst")) return "ZST";
+        if (name.EndsWith(".lz") || name.EndsWith(".lzma") || name.EndsWith(".lzip")) return "LZ";
+        if (name.EndsWith(".arc")) return "ARC";
+        if (name.EndsWith(".arj")) return "ARJ";
+        if (name.EndsWith(".ace")) return "ACE";
+        if (name.EndsWith(".z")) return "LZW";
+        return "OTHER";
+    }
+
+    private void QueueArchive(string path)
+    {
+        if (settings.Paused || !IsSupportedArchive(path)) return;
+        if (!settings.EnabledFormats.Contains(GetArchiveFormat(path), StringComparer.OrdinalIgnoreCase)) return;
         _ = Task.Run(async () => await ProcessZipAsync(path));
+    }
+
+    private bool ConfirmExtraction(string path)
+    {
+        bool approved = false;
+        void Ask() => approved = MessageBox.Show(
+            mainWindow,
+            $"Extract this archive now?\n\n{Path.GetFileName(path)}",
+            "Air AE — Confirm extraction",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question) == DialogResult.Yes;
+        if (mainWindow != null && !mainWindow.IsDisposed)
+        {
+            if (mainWindow.InvokeRequired) mainWindow.Invoke((Action)Ask);
+            else Ask();
+        }
+        else Ask();
+        return approved;
     }
 
     private async Task<bool> ProcessZipAsync(string path)
@@ -154,59 +206,37 @@ internal sealed class AirAeContext : ApplicationContext
             {
                 if (completed.Contains(fingerprint))
                 {
-                    Log($"Skipped already-extracted ZIP: {Path.GetFileName(path)}");
+                    Log($"Skipped already-extracted archive: {Path.GetFileName(path)}");
                     return false;
                 }
             }
 
-            using (ZipFile.OpenRead(path)) { }
+            if (settings.AskBeforeExtracting && !ConfirmExtraction(path))
+            {
+                Log($"User skipped extraction: {Path.GetFileName(path)}");
+                return false;
+            }
+
             string outputRoot = GetOutputFolder();
             Directory.CreateDirectory(outputRoot);
             bool separateFolder = settings.ExtractionMode != "DirectToFolder";
+            string folderName = Path.GetFileName(path);
+            foreach (string ext in ArchiveExtensions.OrderByDescending(x => x.Length))
+                if (folderName.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                { folderName = folderName[..^ext.Length]; break; }
             string destination = separateFolder
-                ? MakeUniqueFolder(Path.Combine(outputRoot, Path.GetFileNameWithoutExtension(path)))
+                ? MakeUniqueFolder(Path.Combine(outputRoot, folderName))
                 : outputRoot;
             if (separateFolder) Directory.CreateDirectory(destination);
 
-            var createdFiles = new List<string>();
             try
             {
-                using var archive = ZipFile.OpenRead(path);
-                string root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                foreach (var entry in archive.Entries)
-                {
-                    if (string.IsNullOrEmpty(entry.FullName)) continue;
-                    string relative = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-                    if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(p => p == ".."))
-                        throw new InvalidDataException("The ZIP contains an unsafe file path.");
-
-                    string outputPath = Path.GetFullPath(Path.Combine(destination, relative));
-                    if (!outputPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("The ZIP contains a file path outside its destination.");
-
-                    if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-                    {
-                        Directory.CreateDirectory(outputPath);
-                        continue;
-                    }
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-                    if (!separateFolder) outputPath = MakeUniqueFilePath(outputPath);
-                    entry.ExtractToFile(outputPath, overwrite: false);
-                    createdFiles.Add(outputPath);
-                }
+                ArchiveExtractor.Extract(path, destination, separateFolder);
             }
             catch
             {
                 if (separateFolder)
-                {
                     try { Directory.Delete(destination, recursive: true); } catch { }
-                }
-                else
-                {
-                    foreach (string created in createdFiles)
-                        try { File.Delete(created); } catch { }
-                }
                 throw;
             }
 
@@ -219,18 +249,18 @@ internal sealed class AirAeContext : ApplicationContext
             if (settings.DeleteZipAfterExtraction)
             {
                 try { File.Delete(path); }
-                catch (Exception ex) { Log($"Could not delete ZIP {Path.GetFileName(path)}: {ex.Message}"); }
+                catch (Exception ex) { Log($"Could not delete archive {Path.GetFileName(path)}: {ex.Message}"); }
             }
 
             string resultLocation = separateFolder ? Path.GetFileName(destination) : outputRoot;
             Log($"Extracted {Path.GetFileName(path)} → {resultLocation}");
-            Notify("ZIP extracted", $"{Path.GetFileName(path)} was extracted successfully.");
+            Notify("Archive extracted", $"{Path.GetFileName(path)} was extracted successfully.");
             return true;
         }
         catch (Exception ex)
         {
             Log($"ERROR for {Path.GetFileName(path)}: {ex.Message}");
-            Notify("ZIP extraction failed", $"{Path.GetFileName(path)}: {ex.Message}", ToolTipIcon.Warning);
+            Notify("Archive extraction failed", $"{Path.GetFileName(path)}: {ex.Message}", ToolTipIcon.Warning);
             return false;
         }
         finally
@@ -281,6 +311,7 @@ internal sealed class AirAeContext : ApplicationContext
                 settings = JsonSerializer.Deserialize<AirAeSettings>(File.ReadAllText(settingsFile)) ?? new AirAeSettings();
         }
         catch { settings = new AirAeSettings(); }
+        settings.EnabledFormats ??= new AirAeSettings().EnabledFormats;
         if (string.IsNullOrWhiteSpace(settings.OutputFolder)) settings.OutputFolder = downloads;
     }
 
@@ -331,6 +362,8 @@ internal sealed class AirAeContext : ApplicationContext
         settings.Paused = form.Paused;
         settings.OutputFolder = form.OutputFolder;
         settings.ExtractionMode = form.ExtractionMode;
+        settings.AskBeforeExtracting = form.AskBeforeExtracting;
+        settings.EnabledFormats = form.EnabledFormats;
         SetStartup(settings.StartWithWindows);
         SaveSettings();
         UpdateTrayText();
@@ -342,8 +375,8 @@ internal sealed class AirAeContext : ApplicationContext
     {
         using var dialog = new OpenFileDialog
         {
-            Title = "Choose a ZIP file to extract",
-            Filter = "ZIP archives (*.zip)|*.zip",
+            Title = "Choose an archive to extract",
+            Filter = "Supported archives|*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz;*.bz2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.lz;*.lzma;*.lzip;*.arc;*.arj;*.ace;*.z|All files (*.*)|*.*",
             InitialDirectory = downloads,
             CheckFileExists = true,
             Multiselect = false
@@ -355,12 +388,15 @@ internal sealed class AirAeContext : ApplicationContext
     private async Task ExtractAllAsync()
     {
         string[] files;
-        try { files = Directory.GetFiles(downloads, "*.zip", SearchOption.TopDirectoryOnly); }
+        try { files = Directory.GetFiles(downloads, "*.*", SearchOption.TopDirectoryOnly)
+            .Where(IsSupportedArchive)
+            .Where(path => settings.EnabledFormats.Contains(GetArchiveFormat(path), StringComparer.OrdinalIgnoreCase))
+            .ToArray(); }
         catch (Exception ex) { Notify("Could not scan Downloads", ex.Message, ToolTipIcon.Warning); return; }
         int extracted = 0;
         foreach (string file in files)
             if (await ProcessZipAsync(file)) extracted++;
-        Notify("Air AE finished", $"Extracted {extracted} of {files.Length} ZIP file(s).");
+        Notify("Air AE finished", $"Extracted {extracted} of {files.Length} archive(s).");
     }
 
     private void ShowMainWindow()
@@ -370,7 +406,7 @@ internal sealed class AirAeContext : ApplicationContext
                 OpenSettings, ExtractNow, () => _ = ExtractAllAsync(),
                 () => OpenFolder(downloads), OpenLog, TogglePause,
                 () => settings.Paused,
-                () => settings.ExtractionMode == "DirectToFolder" ? "Direct to destination" : "Separate folder per ZIP",
+                () => settings.ExtractionMode == "DirectToFolder" ? "Direct to destination" : "Separate folder per archive",
                 GetOutputFolder);
         mainWindow.RefreshStatus();
         if (!mainWindow.Visible) mainWindow.Show();
@@ -451,9 +487,11 @@ internal sealed class AirAeContext : ApplicationContext
 internal sealed class SettingsForm : Form
 {
     private readonly CheckBox notifications = new() { Text = "Show notifications", AutoSize = true };
-    private readonly CheckBox deleteZip = new() { Text = "Delete ZIP after successful extraction", AutoSize = true };
+    private readonly CheckBox deleteZip = new() { Text = "Delete archive after successful extraction", AutoSize = true };
     private readonly CheckBox startup = new() { Text = "Start Air AE when Windows starts", AutoSize = true };
     private readonly CheckBox paused = new() { Text = "Pause automatic extraction", AutoSize = true };
+    private readonly CheckBox askBefore = new() { Text = "Ask before extracting each new archive", AutoSize = true };
+    private readonly CheckedListBox formats = new() { Width = 405, Height = 92, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle };
     private readonly ComboBox mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
     private readonly TextBox folder = new() { ReadOnly = true, Width = 330 };
     private readonly string downloads;
@@ -462,6 +500,8 @@ internal sealed class SettingsForm : Form
     public bool DeleteZipAfterExtraction => deleteZip.Checked;
     public bool StartWithWindows => startup.Checked;
     public bool Paused => paused.Checked;
+    public bool AskBeforeExtracting => askBefore.Checked;
+    public List<string> EnabledFormats => formats.CheckedItems.Cast<string>().ToList();
     public string OutputFolder => folder.Text;
     public string ExtractionMode => mode.SelectedIndex == 1 ? "DirectToFolder" : "SeparateFolder";
 
@@ -474,24 +514,31 @@ internal sealed class SettingsForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = true;
-        ClientSize = new Size(470, 390);
+        ClientSize = new Size(470, 570);
         Font = new Font("Segoe UI", 9F);
 
         var heading = new Label { Text = "Air AE Settings", Font = new Font("Segoe UI", 17F, FontStyle.Bold), AutoSize = true, Location = new Point(22, 18) };
-        var subtitle = new Label { Text = "Choose how Air AE handles your ZIP downloads.", AutoSize = true, ForeColor = Color.DimGray, Location = new Point(24, 53) };
+        var subtitle = new Label { Text = "Choose archive formats and how Air AE handles downloads.", AutoSize = true, ForeColor = Color.DimGray, Location = new Point(24, 53) };
         notifications.Location = new Point(25, 92);
         deleteZip.Location = new Point(25, 121);
         startup.Location = new Point(25, 150);
         paused.Location = new Point(25, 179);
+        askBefore.Location = new Point(25, 207);
 
-        var modeLabel = new Label { Text = "Extraction mode", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Location = new Point(25, 215) };
-        mode.Items.Add("Create a separate folder for each ZIP (default)");
+        var formatsLabel = new Label { Text = "Archive formats to watch and extract", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Location = new Point(25, 237) };
+        string[] allFormats = { "ZIP", "7Z", "RAR", "TAR", "GZ", "BZ2", "XZ", "ZST", "LZ", "ARC", "ARJ", "ACE", "LZW" };
+        foreach (string format in allFormats)
+            formats.Items.Add(format, current.EnabledFormats.Contains(format, StringComparer.OrdinalIgnoreCase));
+        formats.Location = new Point(25, 261);
+
+        var modeLabel = new Label { Text = "Extraction mode", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Location = new Point(25, 365) };
+        mode.Items.Add("Create a separate folder for each archive (default)");
         mode.Items.Add("Put the files directly into the destination folder");
-        mode.Location = new Point(25, 239);
+        mode.Location = new Point(25, 389);
 
-        var folderLabel = new Label { Text = "Where extracted files go", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Location = new Point(25, 277) };
-        folder.Location = new Point(25, 301);
-        var browse = new Button { Text = "Browse...", Location = new Point(365, 299), Size = new Size(80, 27) };
+        var folderLabel = new Label { Text = "Where extracted files go", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Location = new Point(25, 427) };
+        folder.Location = new Point(25, 451);
+        var browse = new Button { Text = "Browse...", Location = new Point(365, 449), Size = new Size(80, 27) };
         browse.Click += (_, _) =>
         {
             using var dialog = new FolderBrowserDialog { Description = "Choose where Air AE should extract files", SelectedPath = folder.Text };
@@ -502,18 +549,17 @@ internal sealed class SettingsForm : Form
         deleteZip.Checked = current.DeleteZipAfterExtraction;
         startup.Checked = current.StartWithWindows;
         paused.Checked = current.Paused;
+        askBefore.Checked = current.AskBeforeExtracting;
         folder.Text = string.IsNullOrWhiteSpace(current.OutputFolder) ? downloads : current.OutputFolder;
         mode.SelectedIndex = current.ExtractionMode == "DirectToFolder" ? 1 : 0;
 
-        var save = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(285, 345), Size = new Size(75, 30) };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(370, 345), Size = new Size(75, 30) };
-        Controls.AddRange(new Control[] { heading, subtitle, notifications, deleteZip, startup, paused, modeLabel, mode, folderLabel, folder, browse, save, cancel });
+        var save = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(285, 505), Size = new Size(75, 30) };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(370, 505), Size = new Size(75, 30) };
+        Controls.AddRange(new Control[] { heading, subtitle, notifications, deleteZip, startup, paused, askBefore, formatsLabel, formats, modeLabel, mode, folderLabel, folder, browse, save, cancel });
         AcceptButton = save;
         CancelButton = cancel;
     }
 }
-
-
 
 internal sealed class MainWindow : Form
 {
@@ -533,6 +579,7 @@ internal sealed class MainWindow : Form
         this.isPaused = isPaused; this.modeText = modeText; this.folderText = folderText;
 
         Text = "Air AE";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(820, 590);
         MinimumSize = new Size(720, 540);
@@ -542,12 +589,12 @@ internal sealed class MainWindow : Form
 
         var header = new Panel { Dock = DockStyle.Top, Height = 112, BackColor = Color.FromArgb(22, 34, 54), Padding = new Padding(28, 18, 28, 14) };
         var brand = new Label { Text = "AIR AE", ForeColor = Color.White, Font = new Font("Segoe UI", 24F, FontStyle.Bold), AutoSize = true, Location = new Point(26, 12) };
-        var tagline = new Label { Text = "AIR AUTO EXTRACTOR  •  VERSION 3.0", ForeColor = Color.FromArgb(190, 205, 225), Font = new Font("Segoe UI", 9F, FontStyle.Bold), AutoSize = true, Location = new Point(30, 59) };
+        var tagline = new Label { Text = "AIR AUTO EXTRACTOR  •  VERSION 4.0", ForeColor = Color.FromArgb(190, 205, 225), Font = new Font("Segoe UI", 9F, FontStyle.Bold), AutoSize = true, Location = new Point(30, 59) };
         header.Controls.AddRange(new Control[] { brand, tagline });
 
         var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(26, 22, 26, 20), AutoScroll = true };
         var intro = new Label { Text = "Your downloads, handled.", Font = new Font("Segoe UI", 19F, FontStyle.Bold), AutoSize = true, Location = new Point(2, 4) };
-        var introSub = new Label { Text = "Air AE watches for new ZIP downloads and extracts them when they finish.", ForeColor = Color.FromArgb(100, 112, 130), AutoSize = true, Location = new Point(4, 42) };
+        var introSub = new Label { Text = "Air AE watches for new archive downloads and extracts them when they finish.", ForeColor = Color.FromArgb(100, 112, 130), AutoSize = true, Location = new Point(4, 42) };
 
         var statusCard = new Panel { Location = new Point(0, 82), Size = new Size(740, 124), BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         var statusCaption = new Label { Text = "AUTOMATIC EXTRACTION", Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(110, 122, 140), AutoSize = true, Location = new Point(20, 15) };
@@ -589,11 +636,11 @@ internal sealed class MainWindow : Form
     public void RefreshStatus()
     {
         bool stopped = isPaused();
-        status.Text = stopped ? "Paused" : "Watching for new ZIPs";
+        status.Text = stopped ? "Paused" : "Watching for archives";
         status.ForeColor = stopped ? Color.DarkOrange : Color.FromArgb(22, 145, 91);
         statusDescription.Text = stopped
             ? "Automatic extraction is paused. Your existing ZIP files are left untouched."
-            : "Only ZIPs newly added while Air AE is running are automatically extracted.";
+            : "Only supported archives newly added while Air AE is running are processed.";
         pause.Text = stopped ? "  Resume automatic extraction" : "  Pause automatic extraction";
         details.Text = "Mode: " + modeText() + "     •     Destination: " + folderText();
     }

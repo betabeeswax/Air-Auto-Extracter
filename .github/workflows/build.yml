@@ -2,7 +2,7 @@ name: Build and Release Air AE
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   workflow_dispatch:
 
 permissions:
@@ -20,21 +20,57 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Publish standalone Windows app
-        run: dotnet publish AirAE/AirAE.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
-      - name: Upload build artifact
+      - name: Generate Windows application icon
+        shell: pwsh
+        run: |
+          npm install sharp
+          @'
+          const sharp = require("sharp");
+          sharp("assets/airae-logo.svg").resize(256, 256).png().toFile("airae.png")
+            .catch(err => { console.error(err); process.exit(1); });
+          '@ | Set-Content -Encoding utf8 make-icon.cjs
+          node make-icon.cjs
+          Add-Type -AssemblyName System.Drawing
+          $bitmap = [System.Drawing.Bitmap]::FromFile("airae.png")
+          $iconHandle = $bitmap.GetHicon()
+          $icon = [System.Drawing.Icon]::FromHandle($iconHandle)
+          $stream = [System.IO.File]::Create("airae.ico")
+          $icon.Save($stream)
+          $stream.Dispose()
+          $icon.Dispose()
+          $bitmap.Dispose()
+
+      - name: Set up Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Publish standalone Windows app
+        run: dotnet publish AirAE/AirAE.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:Version=4.0.0 -o publish
+
+      - name: Build Windows installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\AirAE.iss'
+
+      - name: Upload Windows builds
         uses: actions/upload-artifact@v4
         with:
           name: Air-AE-Windows-x64
-          path: publish/AirAE.exe
+          path: |
+            publish/AirAE.exe
+            installer-output/AirAE-Setup-x64.exe
           if-no-files-found: error
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0
-          name: Air AE 3.0
+          tag_name: v4.0.0
+          name: Air AE 4.0
           generate_release_notes: true
           make_latest: true
-          files: publish/AirAE.exe
+          files: |
+            publish/AirAE.exe
+            installer-output/AirAE-Setup-x64.exe
