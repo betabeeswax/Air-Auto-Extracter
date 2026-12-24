@@ -44,7 +44,6 @@ jobs:
           $stream.Dispose()
           $icon.Dispose()
           $bitmap.Dispose()
-          [System.Runtime.InteropServices.Marshal]::DestroyIcon($iconHandle)
 
       - name: Set up Inno Setup
         run: choco install innosetup --no-progress -y
