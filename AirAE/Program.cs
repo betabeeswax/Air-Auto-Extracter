@@ -201,12 +201,6 @@ internal sealed class AirAeContext : ApplicationContext
             }
             if (stableChecks < 4 || !File.Exists(path)) return false;
 
-            if (settings.AskBeforeExtracting && !ConfirmExtraction(path))
-            {
-                Log($"User skipped extraction: {Path.GetFileName(path)}");
-                return false;
-            }
-
             string fingerprint = GetFingerprint(path);
             lock (completed)
             {
@@ -215,6 +209,12 @@ internal sealed class AirAeContext : ApplicationContext
                     Log($"Skipped already-extracted archive: {Path.GetFileName(path)}");
                     return false;
                 }
+            }
+
+            if (settings.AskBeforeExtracting && !ConfirmExtraction(path))
+            {
+                Log($"User skipped extraction: {Path.GetFileName(path)}");
+                return false;
             }
 
             string outputRoot = GetOutputFolder();
@@ -249,7 +249,7 @@ internal sealed class AirAeContext : ApplicationContext
             if (settings.DeleteZipAfterExtraction)
             {
                 try { File.Delete(path); }
-                catch (Exception ex) { Log($"Could not delete ZIP {Path.GetFileName(path)}: {ex.Message}"); }
+                catch (Exception ex) { Log($"Could not delete archive {Path.GetFileName(path)}: {ex.Message}"); }
             }
 
             string resultLocation = separateFolder ? Path.GetFileName(destination) : outputRoot;
